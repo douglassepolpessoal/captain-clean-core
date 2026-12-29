@@ -2,9 +2,6 @@
   <img src="docs/logo.png" alt="Captain Clean Core" width="420">
 </p>
 
-<h1 align="center">Captain Clean Core</h1>
-<p align="center"><i>Fighting legacy code, one object at a time.</i></p>
-
 > A version-aware SAP ADT MCP server. Connect Claude (or any MCP client) directly
 > to your SAP system: it detects your SAP_BASIS release, applies the right ABAP
 > syntax rules, and checks your code against Clean Core guidelines.
