@@ -1,0 +1,303 @@
+"""
+Captain Clean Core - Version-aware SAP ADT MCP Server
+Fighting legacy code, one object at a time.
+Author: Douglas Lopes
+"""
+
+import os
+import re
+import html
+import base64
+import requests
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("captain-clean-core")
+
+SAP_URL = os.getenv("SAP_URL", "").rstrip("/")
+SAP_CLIENT = os.getenv("SAP_CLIENT", "100")
+SAP_USER = os.getenv("SAP_USER", "")
+SAP_PASS = os.getenv("SAP_PASS", "")
+SAP_BASIS_FALLBACK = os.getenv("SAP_BASIS", "")
+CLEAN_CORE = os.getenv("CLEAN_CORE", "true").lower() == "true"
+READ_ONLY = os.getenv("SAP_READONLY", "true").lower() == "true"
+VERIFY_SSL = os.getenv("SAP_VERIFY_SSL", "true").lower() == "true"
+
+session = requests.Session()
+session.auth = (SAP_USER, SAP_PASS)
+session.verify = VERIFY_SSL
+session.params = {"sap-client": SAP_CLIENT}
+_csrf = {"token": None}
+
+
+# ---------------- HTTP helpers ----------------
+def _fetch_csrf() -> str:
+    r = session.get(f"{SAP_URL}/sap/bc/adt/discovery",
+                    headers={"X-CSRF-Token": "Fetch"}, timeout=30)
+    r.raise_for_status()
+    _csrf["token"] = r.headers.get("x-csrf-token")
+    return _csrf["token"]
+
+
+def _req(method: str, path: str, **kw) -> requests.Response:
+    headers = kw.pop("headers", {})
+    if method != "GET":
+        headers["X-CSRF-Token"] = _csrf["token"] or _fetch_csrf()
+    r = session.request(method, f"{SAP_URL}{path}", headers=headers, timeout=60, **kw)
+    if r.status_code == 403 and method != "GET":  # token expired
+        headers["X-CSRF-Token"] = _fetch_csrf()
+        r = session.request(method, f"{SAP_URL}{path}", headers=headers, timeout=60, **kw)
+    return r
+
+
+def _guard_write():
+    if READ_ONLY:
+        raise PermissionError("Server is in READ-ONLY mode (SAP_READONLY=true). Write blocked.")
+
+
+def _prog_uri(name: str) -> str:
+    return f"/sap/bc/adt/programs/programs/{name.lower()}"
+
+
+# ---------------- Version detection ----------------
+def _detect_basis() -> tuple:
+    try:
+        r = _req("GET", "/sap/bc/adt/system/components")
+        if r.ok:
+            m = re.search(r'SAP_BASIS.*?<atom:title>\s*(\d{3})', r.text, re.S) \
+                or re.search(r'title="?SAP_BASIS"?[^>]*>.*?(\d{3})', r.text, re.S)
+            if m:
+                return m.group(1), "system"
+    except Exception:
+        pass
+    return SAP_BASIS_FALLBACK or "unknown", "env fallback"
+
+
+def _rules_for(basis: str) -> dict:
+    if not basis.isdigit():
+        return {"sap_basis": "unknown",
+                "warning": "Release not detected. Set SAP_BASIS or check /sap/bc/adt/system/components.",
+                "clean_core": CLEAN_CORE}
+    v = int(basis)
+    forbidden = []
+    if v < 740:
+        forbidden += ["Inline declarations DATA(...)", "VALUE #( )", "NEW #( )",
+                      "String templates |...|", "CORRESPONDING #( )"]
+    if v < 750:
+        forbidden += ["CDS views with parameters", "Open SQL @ host escaping (partial < 7.50)"]
+    if v < 754:
+        forbidden += ["RAP (Behavior Definitions)"]
+    return {
+        "sap_basis": basis,
+        "product": "S/4HANA" if v >= 750 else "ECC / NetWeaver",
+        "forbidden_syntax": forbidden or ["None - modern ABAP fully supported"],
+        "clean_core": CLEAN_CORE,
+        "clean_core_forbidden": [
+            "Native SQL (EXEC SQL / ADBC on standard tables)",
+            "Kernel calls (CALL 'C...') and SYSTEM-CALL",
+            "Modifications and implicit enhancements of SAP objects",
+            "Direct INSERT/UPDATE/MODIFY/DELETE on SAP standard tables",
+            "Unreleased function modules / classes (use released APIs - C1 contract)",
+        ] if CLEAN_CORE else [],
+        "naming": "Internal tables: LT_, GT_, MT_, IT_, T_",
+        "released_api_reference": "https://github.com/SAP/abap-atc-cr-cv-s4hc",
+    }
+
+
+# ---------------- Clean Core knowledge base ----------------
+SUCCESSORS = {
+    "BSEG": "I_JournalEntryItem / I_OperationalAcctgDocItem",
+    "BKPF": "I_JournalEntry",
+    "MARD": "I_StockQuantityCurrentValue_2 / NSDM_DDL_MARD",
+    "MSEG": "I_MaterialDocumentItem_2",
+    "MKPF": "I_MaterialDocumentHeader_2",
+    "VBAK": "I_SalesDocument / I_SalesOrder",
+    "VBAP": "I_SalesDocumentItem / I_SalesOrderItem",
+    "EKKO": "I_PurchaseOrderAPI01",
+    "EKPO": "I_PurchaseOrderItemAPI01",
+    "MARA": "I_Product",
+    "KNA1": "I_Customer",
+    "LFA1": "I_Supplier",
+    "T001": "I_CompanyCode",
+    "KONV": "PRCD_ELEMENTS / I_PricingElement",
+}
+
+RELEASED_APIS = {
+    "purchase order": ["I_PurchaseOrderAPI01", "I_PurchaseOrderItemAPI01", "BAPI_PO_CREATE1 (classic)"],
+    "sales order": ["I_SalesOrder", "I_SalesOrderItem", "RAP BO I_SalesOrderTP"],
+    "material": ["I_Product", "I_ProductPlant", "RAP BO I_ProductTP_2"],
+    "stock": ["I_StockQuantityCurrentValue_2", "I_MaterialStock_2"],
+    "customer": ["I_Customer", "I_CustomerCompany", "I_BusinessPartner"],
+    "supplier": ["I_Supplier", "I_SupplierCompany", "I_BusinessPartner"],
+    "journal entry": ["I_JournalEntry", "I_JournalEntryItem", "RAP BO I_JournalEntryTP"],
+    "business partner": ["I_BusinessPartner", "RAP BO I_BusinessPartnerTP_3"],
+    "flight": ["/DMO/I_Flight (demo)", "/DMO/I_Travel_U (demo)"],
+}
+
+CHECKS = [
+    (r"\bEXEC\s+SQL\b", "D", "Native SQL", "Use Open SQL / CDS"),
+    (r"\bCALL\s+'[A-Z_]+'", "D", "Kernel call", "Use released class/API"),
+    (r"\bSYSTEM-CALL\b", "D", "SYSTEM-CALL", "Remove"),
+    (r"\bENHANCEMENT\b", "C", "Enhancement implementation", "Use released BAdI / key user extensibility"),
+    (r"\b(INSERT|UPDATE|MODIFY|DELETE)\s+(?!LT_|GT_|MT_|IT_|T_|Z|Y)([A-Z0-9_]+)\b(?=\s+(FROM|SET|VALUES|\.))",
+     "D", "Direct write on standard table", "Use released BAPI / RAP BO"),
+    (r"\bCALL\s+FUNCTION\s+'(?!BAPI_|Z|Y)[A-Z0-9_/]+'", "C", "Possibly unreleased function module",
+     "Check release state in Cloudification Repository"),
+    (r"\bCALL\s+FUNCTION\s+'BAPI_[A-Z0-9_]+'", "B", "Classic BAPI", "OK on-premise; prefer RAP BO / released API"),
+]
+
+
+# ---------------- Tools ----------------
+@mcp.tool()
+def get_abap_rules() -> dict:
+    """Detect the SAP_BASIS release of the connected system and return the ABAP syntax
+    and Clean Core rules allowed for it. ALWAYS call this before writing ABAP code."""
+    basis, source = _detect_basis()
+    rules = _rules_for(basis)
+    rules["version_source"] = source
+    return rules
+
+
+@mcp.tool()
+def read_source(program: str) -> str:
+    """Read the source code of an ABAP report/program from the SAP system."""
+    r = _req("GET", f"{_prog_uri(program)}/source/main")
+    if not r.ok:
+        return f"Error {r.status_code}: {r.text[:500]}"
+    return r.text
+
+
+@mcp.tool()
+def list_package_objects(package: str) -> list:
+    """List all objects (programs, classes, CDS, etc.) of an ABAP package, e.g. $TMP or ZPKG."""
+    r = _req("POST", "/sap/bc/adt/repository/nodestructure",
+             params={"parent_type": "DEVC/K", "parent_name": package.upper(),
+                     "withShortDescriptions": "true"})
+    if not r.ok:
+        return [{"error": f"{r.status_code}: {r.text[:300]}"}]
+    items = re.findall(
+        r"<OBJECT_TYPE>(.*?)</OBJECT_TYPE>\s*<OBJECT_NAME>(.*?)</OBJECT_NAME>.*?"
+        r"<DESCRIPTION>(.*?)</DESCRIPTION>", r.text, re.S)
+    return [{"type": t, "name": html.unescape(n), "description": html.unescape(d)}
+            for t, n, d in items if t != "DEVC/K"]
+
+
+@mcp.tool()
+def validate_code(program: str, source: str) -> str:
+    """Run the SAP syntax check on ABAP source code WITHOUT saving it."""
+    uri = _prog_uri(program)
+    b64 = base64.b64encode(source.encode("utf-8")).decode()
+    body = f"""<?xml version="1.0" encoding="UTF-8"?>
+<chkrun:checkObjectList xmlns:chkrun="http://www.sap.com/adt/checkrun" xmlns:adtcore="http://www.sap.com/adt/core">
+  <chkrun:checkObject adtcore:uri="{uri}" chkrun:version="active">
+    <chkrun:artifacts><chkrun:artifact chkrun:contentType="text/plain; charset=utf-8" chkrun:uri="{uri}/source/main">
+      <chkrun:content>{b64}</chkrun:content>
+    </chkrun:artifact></chkrun:artifacts>
+  </chkrun:checkObject>
+</chkrun:checkObjectList>"""
+    r = _req("POST", "/sap/bc/adt/checkruns", params={"reporters": "abapCheckRun"},
+             data=body.encode(), headers={"Content-Type": "application/vnd.sap.adt.checkobjects+xml"})
+    msgs = re.findall(r'type="([EWI])".*?shortText[^>]*>\s*<txt>(.*?)</txt>', r.text, re.S)
+    if not msgs:
+        return "Syntax check OK - no errors."
+    return "\n".join(f"[{t}] {html.unescape(m)}" for t, m in msgs)
+
+
+@mcp.tool()
+def check_clean_core(source: str) -> dict:
+    """Static Clean Core analysis of ABAP code. Classifies each finding in SAP extensibility
+    levels A (released) / B (classic API) / C (internal, unstable) / D (not recommended)
+    and returns a score from 0 to 100."""
+    findings = []
+    lines = source.upper().splitlines()
+    for i, line in enumerate(lines, 1):
+        if line.strip().startswith("*") or line.strip().startswith('"'):
+            continue
+        for pattern, level, issue, fix in CHECKS:
+            if re.search(pattern, line):
+                findings.append({"line": i, "level": level, "issue": issue, "fix": fix})
+        for tab, succ in SUCCESSORS.items():
+            if re.search(rf"\b(FROM|JOIN)\s+{tab}\b", line):
+                findings.append({"line": i, "level": "C", "issue": f"Direct read of table {tab}",
+                                 "fix": f"Use released CDS: {succ}"})
+    penalty = {"B": 5, "C": 15, "D": 30}
+    score = max(0, 100 - sum(penalty[f["level"]] for f in findings))
+    worst = max((f["level"] for f in findings), default="A")
+    return {"score": score, "overall_level": worst, "findings": findings}
+
+
+@mcp.tool()
+def find_released_api(business_need: str) -> dict:
+    """Find released (Clean Core compliant) CDS views / RAP BOs / APIs for a business need,
+    e.g. 'read purchase order' or 'stock'."""
+    need = business_need.lower()
+    words = [w for w in re.findall(r"[a-z]+", need) if len(w) >= 4]
+    hits = {k: v for k, v in RELEASED_APIS.items()
+            if k in need or any(w in k.split() for w in words)}
+    return {"matches": hits or "No local match.",
+            "tip": "Confirm release state in ADT: object > Properties > API State, "
+                   "or https://github.com/SAP/abap-atc-cr-cv-s4hc"}
+
+
+@mcp.tool()
+def suggest_successor(object_name: str) -> str:
+    """Return the released successor for an obsolete/unreleased SAP table (e.g. BSEG, MARD, VBAK)."""
+    succ = SUCCESSORS.get(object_name.upper())
+    return f"{object_name.upper()} -> {succ}" if succ else \
+        "Not in local base. Check the Cloudification Repository for successors."
+
+
+@mcp.tool()
+def create_program(program: str, description: str, package: str = "$TMP", transport: str = "") -> str:
+    """Create a new ABAP report program in a package (default $TMP)."""
+    _guard_write()
+    body = f"""<?xml version="1.0" encoding="UTF-8"?>
+<program:abapProgram xmlns:program="http://www.sap.com/adt/programs/programs"
+  xmlns:adtcore="http://www.sap.com/adt/core" adtcore:description="{html.escape(description)}"
+  adtcore:name="{program.upper()}" adtcore:type="PROG/P" adtcore:responsible="{SAP_USER.upper()}">
+  <adtcore:packageRef adtcore:name="{package.upper()}"/>
+</program:abapProgram>"""
+    params = {"corrNr": transport} if transport else {}
+    r = _req("POST", "/sap/bc/adt/programs/programs", params=params, data=body.encode(),
+             headers={"Content-Type": "application/vnd.sap.adt.programs.programs.v2+xml"})
+    return "Created." if r.ok else f"Error {r.status_code}: {r.text[:500]}"
+
+
+@mcp.tool()
+def write_source(program: str, source: str, transport: str = "") -> str:
+    """Save ABAP source code to an existing program (lock -> write -> unlock). Does not activate."""
+    _guard_write()
+    uri = _prog_uri(program)
+    stateful = {"X-sap-adt-sessiontype": "stateful"}
+    lock = _req("POST", uri, params={"_action": "LOCK", "accessMode": "MODIFY"}, headers=dict(stateful))
+    m = re.search(r"<LOCK_HANDLE>(.*?)</LOCK_HANDLE>", lock.text)
+    if not m:
+        return f"Lock failed {lock.status_code}: {lock.text[:300]}"
+    handle = m.group(1)
+    try:
+        params = {"lockHandle": handle}
+        if transport:
+            params["corrNr"] = transport
+        r = _req("PUT", f"{uri}/source/main", params=params, data=source.encode("utf-8"),
+                 headers={**stateful, "Content-Type": "text/plain; charset=utf-8"})
+        return "Saved (inactive)." if r.ok else f"Error {r.status_code}: {r.text[:500]}"
+    finally:
+        _req("POST", uri, params={"_action": "UNLOCK", "lockHandle": handle}, headers=dict(stateful))
+
+
+@mcp.tool()
+def activate_object(program: str) -> str:
+    """Activate an ABAP program in the SAP system."""
+    _guard_write()
+    body = f"""<?xml version="1.0" encoding="UTF-8"?>
+<adtcore:objectReferences xmlns:adtcore="http://www.sap.com/adt/core">
+  <adtcore:objectReference adtcore:uri="{_prog_uri(program)}" adtcore:name="{program.upper()}"/>
+</adtcore:objectReferences>"""
+    r = _req("POST", "/sap/bc/adt/activation",
+             params={"method": "activate", "preauditRequested": "true"}, data=body.encode(),
+             headers={"Content-Type": "application/xml"})
+    errs = re.findall(r'<msg[^>]*type="E".*?<txt>(.*?)</txt>', r.text, re.S)
+    return "Activated." if r.ok and not errs else f"Activation errors: {errs or r.text[:500]}"
+
+
+if __name__ == "__main__":
+    mcp.run()
