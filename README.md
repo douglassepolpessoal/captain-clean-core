@@ -15,9 +15,10 @@
 | `official_successor` | Release state and successors from SAP's Cloudification Repository (tables and CDS) |
 | `suggest_successor` | Quick CDS successor for classic tables (BSEG, MARD, VBAK…) |
 | `find_released_api` | Released CDS / RAP BOs for a business need |
-| `read_source` / `list_package_objects` | Explore the system |
-| `validate_code` | SAP syntax check without saving |
-| `create_program` / `write_source` / `activate_object` | Full dev cycle |
+| `list_package_objects` | Lists the objects of a package |
+| `read_source` | Reads the source of a program |
+| `validate_code` | SAP syntax check of a program without saving |
+| `create_program` / `write_source` / `activate_object` | Create, save and activate programs |
 
 🔒 **Safe by default:** read-only ON (`SAP_READONLY=true`) and SSL verification ON (`SAP_VERIFY_SSL=true`).
 To enable writes on a DEV system, set `SAP_READONLY=false`.
@@ -49,7 +50,7 @@ claude mcp add captain-clean-core -s user -e SAP_URL=https://host:44300 -e SAP_C
 `scan_package(package, usage_csv="", language="en")`
 
 - **Object types:** programs, includes, classes, interfaces, CDS views and function groups.
-- **Report:** saved as `cleancore_<package>.md` (git-ignored, as it contains your object names).
+- **Report:** saved as `cleancore_<package>.md` in the folder where the MCP server was started. It contains your object names and is git-ignored only in this repository, so do not commit it elsewhere.
 - **Score:** starts at 100 per object; each finding subtracts B = 5, C = 15, D = 30.
 - **Effort:** B = 1 h, C = 3 h, D = 8 h per finding.
 - **`?` level:** table/CDS not found in the repository. It does not change score or hours, so check it manually.
@@ -61,6 +62,7 @@ claude mcp add captain-clean-core -s user -e SAP_URL=https://host:44300 -e SAP_C
 - Detection is based on text patterns, so false positives and misses are possible.
 - **A score of 100 does not mean "fully verified"**: it only means no scored check matched.
 - Effort hours are a rough heuristic. Calibrate them for your team.
+- `read_source`, `validate_code`, `create_program`, `write_source` and `activate_object` work only with executable programs (`PROG/P`), not classes, CDS views or function groups.
 - Subpackages are not scanned. DDIC and service objects are listed as not analyzed.
 - Release data reflects **S/4HANA Cloud**. Validate suggestions for private cloud, on-premise or ECC.
 
