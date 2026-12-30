@@ -1,8 +1,10 @@
+from pathlib import Path
 from types import SimpleNamespace as R
 import pytest
 import cc_scan as c
 import sap_mcp as s
 
+PROJECT_DIR = c.REPORT_DIR  # valor real, antes do monkeypatch
 INFO = {
     "MARA": {"state": "notToBeReleased", "successors": [{"tadirObjName": "I_PRODUCT"}]},
     "I_PRODUCT": {"state": "released"},
@@ -34,7 +36,7 @@ def scan(monkeypatch, tmp_path):
 
     monkeypatch.setattr(c, "_nodes", lambda kind, name: nodes[kind])
     monkeypatch.setattr(c, "_req", req)
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(c, "REPORT_DIR", tmp_path)
 
     def run(**kw):
         result = c.scan_package("$TMP", **kw)
@@ -65,6 +67,16 @@ def test_report_portuguese(scan):
     assert "- **?** Não verificada: SCARR: Não encontrada" in report
     for english in ("Possibly", "Check release", "Not analyzed", "Findings"):
         assert english not in report
+
+
+def test_report_saved_in_project_folder(scan, monkeypatch, tmp_path):
+    assert Path(c.__file__).resolve().parent == PROJECT_DIR
+    other = tmp_path / "other"
+    other.mkdir()
+    monkeypatch.chdir(other)
+    result, _ = scan()
+    assert str(tmp_path / "cleancore__TMP.md") in result
+    assert not list(other.iterdir())
 
 
 def test_errors_separated_from_objects(scan):

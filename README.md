@@ -50,7 +50,7 @@ claude mcp add captain-clean-core -s user -e SAP_URL=https://host:44300 -e SAP_C
 `scan_package(package, usage_csv="", language="en")`
 
 - **Object types:** programs, includes, classes, interfaces, CDS views and function groups.
-- **Report:** saved as `cleancore_<package>.md` in the folder where the MCP server was started. It contains your object names and is git-ignored only in this repository, so do not commit it elsewhere.
+- **Report:** saved as `cleancore_<package>.md` in the project folder (next to `cc_scan.py`), whatever folder the MCP server was started from. It is git-ignored, as it contains your object names.
 - **Score:** starts at 100 per object; each finding subtracts B = 5, C = 15, D = 30.
 - **Effort:** B = 1 h, C = 3 h, D = 8 h per finding.
 - **`?` level:** table/CDS not found in the repository. It does not change score or hours, so check it manually.

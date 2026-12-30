@@ -3,6 +3,7 @@ import csv
 import re
 import xml.etree.ElementTree as ET
 from functools import lru_cache
+from pathlib import Path
 from urllib.parse import quote
 
 import requests
@@ -12,6 +13,7 @@ RELEASE_URL = ("https://raw.githubusercontent.com/SAP/abap-atc-cr-cv-s4hc/"
                "main/src/objectReleaseInfoLatest.json")
 PATHS = {"PROG/P": "programs/programs", "PROG/I": "programs/includes",
          "CLAS/OC": "oo/classes", "INTF/OI": "oo/interfaces", "DDLS/DF": "ddic/ddl/sources"}
+REPORT_DIR = Path(__file__).resolve().parent  # pasta do projeto, onde o .gitignore cobre o relatório
 HOURS = {"B": 1, "C": 3, "D": 8}  # estimativa inicial: calibre com sua experiência
 PENALTY = {"B": 5, "C": 15, "D": 30}
 UNVERIFIED = "?"  # nível informativo: não altera score nem horas
@@ -214,10 +216,10 @@ def scan_package(package: str, usage_csv: str = "", language: str = "en") -> str
     if errors:
         out += ["", f"## {t['errors']}", ""] + [f"- {e}" for e in errors]
 
-    filename = f"cleancore_{re.sub(r'[^A-Za-z0-9]', '_', package)}.md"
-    with open(filename, "w", encoding="utf-8") as f:
+    path = REPORT_DIR / f"cleancore_{re.sub(r'[^A-Za-z0-9]', '_', package)}.md"
+    with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(out))
-    return t["saved"].format(filename) + "\n\n" + "\n".join(summary)
+    return t["saved"].format(path) + "\n\n" + "\n".join(summary)
 
 
 if __name__ == "__main__":
