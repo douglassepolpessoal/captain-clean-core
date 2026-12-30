@@ -4,14 +4,16 @@
 
 > A version-aware SAP ADT MCP server. Connect Claude (or any MCP client) directly
 > to your SAP system: it detects your SAP_BASIS release, applies the right ABAP
-> syntax rules, and checks your code against Clean Core guidelines.
+> syntax rules, and triages your custom code against Clean Core guidelines.
 
 ## ✨ Features
 | Tool | What it does |
 |---|---|
 | `get_abap_rules` | Detects SAP_BASIS and returns allowed ABAP syntax + Clean Core rules |
-| `check_clean_core` | Static analysis with levels A/B/C/D and a 0–100 score |
-| `suggest_successor` | Released CDS successor for classic tables (BSEG, MARD, VBAK…) |
+| `check_clean_core` | Static analysis of a code snippet with levels A/B/C/D and a 0–100 score |
+| `scan_package` | Scans a whole package and writes a prioritized report (English or Portuguese) |
+| `official_successor` | Release state and successors from SAP's Cloudification Repository (tables and CDS) |
+| `suggest_successor` | Quick CDS successor for classic tables (BSEG, MARD, VBAK…) |
 | `find_released_api` | Released CDS / RAP BOs for a business need |
 | `read_source` / `list_package_objects` | Explore the system |
 | `validate_code` | SAP syntax check without saving |
@@ -27,31 +29,57 @@ pip install -r requirements.txt
 claude mcp add captain-clean-core -s user \
   -e SAP_URL=https://host:44300 -e SAP_CLIENT=100 \
   -e SAP_USER=USER -e SAP_PASS=PASS -e SAP_READONLY=true \
-  -- python /path/to/sap_mcp.py
+  -- python /path/to/cc_scan.py
 claude mcp list
 ```
 
 **Windows (cmd):**
 ```bat
-claude mcp add captain-clean-core -s user -e SAP_URL=https://host:44300 -e SAP_CLIENT=100 -e SAP_USER=USER -e SAP_PASS=PASS -e SAP_READONLY=true -- python C:\projetos\captain-clean-core\sap_mcp.py
+claude mcp add captain-clean-core -s user -e SAP_URL=https://host:44300 -e SAP_CLIENT=100 -e SAP_USER=USER -e SAP_PASS=PASS -e SAP_READONLY=true -- python C:\projetos\captain-clean-core\cc_scan.py
 ```
 
 ## 💬 Example prompts
 - `Call get_abap_rules`
-- `Read ZMY_REPORT and run check_clean_core on it`
-- `What is the successor of BSEG?`
+- `Scan package ZMY_PACKAGE`
+- `Scan package ZMY_PACKAGE in Portuguese`
+- `What is the official successor of BSEG?`
 - `Fix the findings, validate, write back and activate` *(requires `SAP_READONLY=false`)*
+
+## 📊 Package scan
+`scan_package(package, usage_csv="", language="en")`
+
+- **Object types:** programs, includes, classes, interfaces, CDS views and function groups.
+- **Report:** saved as `cleancore_<package>.md` (git-ignored, as it contains your object names).
+- **Score:** starts at 100 per object; each finding subtracts B = 5, C = 15, D = 30.
+- **Effort:** B = 1 h, C = 3 h, D = 8 h per finding.
+- **`?` level:** table/CDS not found in the repository. It does not change score or hours, so check it manually.
+- **Usage priority (optional):** a `;`-separated CSV (`object;executions`), e.g. from SCMON.
+- **Excluded:** SAP standard table maintenance includes (`LSVIM*`).
+
+## ⚠️ Limitations
+- This is an **initial triage**, not a replacement for SAP ATC.
+- Detection is based on text patterns, so false positives and misses are possible.
+- **A score of 100 does not mean "fully verified"**: it only means no scored check matched.
+- Effort hours are a rough heuristic. Calibrate them for your team.
+- Subpackages are not scanned. DDIC and service objects are listed as not analyzed.
+- Release data reflects **S/4HANA Cloud**. Validate suggestions for private cloud, on-premise or ECC.
 
 ## ✅ Requirements
 - Python 3.10+
 - SAP system with ADT enabled (SICF: `/sap/bc/adt`)
 - User with `S_ADT_RES` and developer authorizations
+- Internet access to GitHub (to download the Cloudification Repository)
 
-## ⚠️ Disclaimer
+## 🧪 Tests
+```bash
+pip install pytest
+pytest
+```
+
+## ⚖️ Disclaimer
 Community project, **not affiliated with or endorsed by SAP SE**.
 Captain Clean Core is an original community mascot. SAP and ABAP are trademarks of SAP SE.
-Use only on DEV/sandbox systems with permission. The Clean Core check is a
-heuristic. Always confirm release states in ADT or the
+Use only on DEV/sandbox systems with permission. Always confirm release states in ADT or the
 [Cloudification Repository](https://github.com/SAP/abap-atc-cr-cv-s4hc).
 
 ## 👤 Author
