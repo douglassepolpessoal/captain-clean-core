@@ -8,6 +8,7 @@ import os
 import re
 import html
 import base64
+import xml.etree.ElementTree as ET
 import requests
 from mcp.server.fastmcp import FastMCP
 
@@ -58,6 +59,18 @@ def _prog_uri(name: str) -> str:
     return f"/sap/bc/adt/programs/programs/{name.lower()}"
 
 
+def _messages(xml: str) -> list:
+    """Extract (type, text) from ADT check and activation responses."""
+    out = []
+    for el in ET.fromstring(xml.encode()).iter():
+        if el.tag.split("}")[-1] not in ("checkMessage", "msg"):
+            continue
+        attrs = {k.split("}")[-1]: v for k, v in el.attrib.items()}
+        text = attrs.get("shortText") or " ".join(t.strip() for t in el.itertext() if t.strip())
+        out.append((attrs.get("type", "E"), text))
+    return out
+
+
 # ---------------- Version detection ----------------
 def _detect_basis() -> tuple:
     try:
@@ -72,6 +85,16 @@ def _detect_basis() -> tuple:
     return SAP_BASIS_FALLBACK or "unknown", "env fallback"
 
 
+def _product() -> str:
+    try:
+        r = _req("GET", "/sap/bc/adt/system/components")
+        if r.ok:
+            return "S/4HANA" if "S4CORE" in r.text else "ECC / NetWeaver / other"
+    except requests.RequestException:
+        pass
+    return "unknown"
+
+
 def _rules_for(basis: str) -> dict:
     if not basis.isdigit():
         return {"sap_basis": "unknown",
@@ -82,13 +105,11 @@ def _rules_for(basis: str) -> dict:
     if v < 740:
         forbidden += ["Inline declarations DATA(...)", "VALUE #( )", "NEW #( )",
                       "String templates |...|", "CORRESPONDING #( )"]
-    if v < 750:
-        forbidden += ["CDS views with parameters", "Open SQL @ host escaping (partial < 7.50)"]
     if v < 754:
         forbidden += ["RAP (Behavior Definitions)"]
     return {
         "sap_basis": basis,
-        "product": "S/4HANA" if v >= 750 else "ECC / NetWeaver",
+        "product": _product(),
         "forbidden_syntax": forbidden or ["None - modern ABAP fully supported"],
         "clean_core": CLEAN_CORE,
         "clean_core_forbidden": [
@@ -138,7 +159,8 @@ CHECKS = [
     (r"\bCALL\s+'[A-Z_]+'", "D", "Kernel call", "Use released class/API"),
     (r"\bSYSTEM-CALL\b", "D", "SYSTEM-CALL", "Remove"),
     (r"\bENHANCEMENT\b", "C", "Enhancement implementation", "Use released BAdI / key user extensibility"),
-    (r"\b(INSERT|UPDATE|MODIFY|DELETE)\s+(?!LT_|GT_|MT_|IT_|T_|Z|Y)([A-Z0-9_]+)\b(?=\s+(FROM|SET|VALUES|\.))",
+    (r"\b(?:DELETE\s+FROM|INSERT\s+INTO|UPDATE|(?:INSERT|MODIFY|DELETE)(?=\s+\S+\s+FROM\b))"
+     r"\s+(?!(?:LT_|GT_|MT_|IT_|T_|Z|Y)|(?:DATABASE|TABLE|MEMORY|SHARED|TASK)\b)[A-Z]\w*",
      "D", "Direct write on standard table", "Use released BAPI / RAP BO"),
     (r"\bCALL\s+FUNCTION\s+'(?!BAPI_|Z|Y)[A-Z0-9_/]+'", "C", "Possibly unreleased function module",
      "Check release state in Cloudification Repository"),
@@ -196,10 +218,12 @@ def validate_code(program: str, source: str) -> str:
 </chkrun:checkObjectList>"""
     r = _req("POST", "/sap/bc/adt/checkruns", params={"reporters": "abapCheckRun"},
              data=body.encode(), headers={"Content-Type": "application/vnd.sap.adt.checkobjects+xml"})
-    msgs = re.findall(r'type="([EWI])".*?shortText[^>]*>\s*<txt>(.*?)</txt>', r.text, re.S)
-    if not msgs:
-        return "Syntax check OK - no errors."
-    return "\n".join(f"[{t}] {html.unescape(m)}" for t, m in msgs)
+    if not r.ok:
+        return f"Check NOT executed: {r.status_code}: {r.text[:300]}"
+    if 'status="processed"' not in r.text:
+        return f"Check NOT confirmed: {r.text[:500]}"
+    msgs = _messages(r.text)
+    return "\n".join(f"[{t}] {m}" for t, m in msgs) or "Syntax check OK - no errors."
 
 
 @mcp.tool()
@@ -217,7 +241,7 @@ def check_clean_core(source: str) -> dict:
                 findings.append({"line": i, "level": level, "issue": issue, "fix": fix})
         for tab, succ in SUCCESSORS.items():
             if re.search(rf"\b(FROM|JOIN)\s+{tab}\b", line):
-                findings.append({"line": i, "level": "C", "issue": f"Direct read of table {tab}",
+                findings.append({"line": i, "level": "C", "issue": f"Direct access to table {tab}",
                                  "fix": f"Use released CDS: {succ}"})
     penalty = {"B": 5, "C": 15, "D": 30}
     score = max(0, 100 - sum(penalty[f["level"]] for f in findings))
@@ -295,8 +319,16 @@ def activate_object(program: str) -> str:
     r = _req("POST", "/sap/bc/adt/activation",
              params={"method": "activate", "preauditRequested": "true"}, data=body.encode(),
              headers={"Content-Type": "application/xml"})
-    errs = re.findall(r'<msg[^>]*type="E".*?<txt>(.*?)</txt>', r.text, re.S)
-    return "Activated." if r.ok and not errs else f"Activation errors: {errs or r.text[:500]}"
+    if not r.ok:
+        return f"Error {r.status_code}: {r.text[:500]}"
+    errs = [m for t, m in _messages(r.text) if t in ("E", "A", "X")] if r.text.strip() else []
+    if errs or "inactiveObjects" in r.text:
+        return f"NOT activated: {errs or r.text[:500]}"
+    check = _req("GET", "/sap/bc/adt/activation/inactiveobjects")
+    if not check.ok:
+        return "Activation sent, but could not be verified."
+    still = _prog_uri(program) in check.text.lower()
+    return "NOT activated: object still inactive." if still else "Activated."
 
 
 if __name__ == "__main__":
