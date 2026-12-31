@@ -47,6 +47,13 @@ claude mcp add captain-clean-core -s user -e SAP_URL=https://host:44300 -e SAP_C
 - `What is the official successor of BAPI_PO_CREATE1?`
 - `Fix the findings, validate, write back and activate` *(requires `SAP_READONLY=false`)*
 
+## 🔎 Official successor
+`official_successor(name, object_type="")`
+
+- **`name`:** the object name as used in code, e.g. `BSEG` or `BAPI_PO_CREATE1`.
+- **`object_type` (optional):** the repository type, e.g. `TABL`, `CDS_STOB`, `FUNC`, `CLAS`, `INTF` or `BDEF`. Use it when the same name exists in several types, e.g. `I_PURCHASEORDERTP_2` with `BDEF`.
+- **Without `object_type`:** one match is returned and the remaining types are listed in `other_types`.
+
 ## 📊 Package scan
 `scan_package(package, usage_csv="", language="en")`
 
