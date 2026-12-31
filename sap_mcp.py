@@ -88,6 +88,16 @@ def _messages(xml: str) -> list:
     return out
 
 
+def _tree_nodes(content: bytes) -> list:
+    """Extract (type, name, description) from an ADT nodestructure response.
+    SAP returns an empty body for an unknown package, and error messages as nodes without type."""
+    if not content.strip():
+        return []
+    return [(n.findtext("OBJECT_TYPE"), n.findtext("OBJECT_NAME"), n.findtext("DESCRIPTION") or "")
+            for n in ET.fromstring(content).iter("SEU_ADT_REPOSITORY_OBJ_NODE")
+            if n.findtext("OBJECT_NAME")]
+
+
 # ---------------- Version detection ----------------
 def _detect_basis() -> tuple:
     try:
@@ -229,11 +239,8 @@ def list_package_objects(package: str) -> list:
                      "withShortDescriptions": "true"})
     if not r.ok:
         return [{"error": f"{r.status_code}: {r.text[:300]}"}]
-    items = re.findall(
-        r"<OBJECT_TYPE>(.*?)</OBJECT_TYPE>\s*<OBJECT_NAME>(.*?)</OBJECT_NAME>.*?"
-        r"<DESCRIPTION>(.*?)</DESCRIPTION>", r.text, re.S)
-    return [{"type": t, "name": html.unescape(n), "description": html.unescape(d)}
-            for t, n, d in items if t != "DEVC/K"]
+    return [{"type": t, "name": n, "description": d} if t else {"error": n.strip()}
+            for t, n, d in _tree_nodes(r.content) if t != "DEVC/K"]
 
 
 @mcp.tool()

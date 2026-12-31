@@ -1,5 +1,6 @@
 from types import SimpleNamespace as R
 import pytest
+import cc_scan as c
 import sap_mcp as s
 
 ADT = "/sap/bc/adt"
@@ -73,3 +74,48 @@ def test_read_source_invalid_type(sap):
     with pytest.raises(ValueError, match="Unsupported object type 'TABL'"):
         s.read_source("MARA", "TABL")
     assert calls == []
+
+
+def _node(kind, name, description=""):
+    def tag(key, value):
+        return f"<{key}>{value}</{key}>" if value else f"<{key}/>"
+    return ("<SEU_ADT_REPOSITORY_OBJ_NODE>" + tag("OBJECT_TYPE", kind) + tag("OBJECT_NAME", name)
+            + "<TECH_NAME>X</TECH_NAME>" + tag("DESCRIPTION", description)
+            + "</SEU_ADT_REPOSITORY_OBJ_NODE>")
+
+
+@pytest.fixture
+def package_xml(monkeypatch):
+    """Package tree with a category node, empty descriptions, a subpackage and an SAP error."""
+    xml = ('<?xml version="1.0" encoding="utf-8"?><asx:abap xmlns:asx="http://www.sap.com/abapxml"><DATA>'
+           + _node("DEVC/OC", "") + _node("BDEF/BDO", "ZC_ANIMAL")
+           + _node("CLAS/OC", "ZBP_I_ANIMAL", "Implementação &amp; teste")
+           + _node("DEVC/K", "ZSUB", "Subpacote") + _node("", "Erro ao carregar: ZX")
+           + _node("TABL/DT", "ZTANIMAL") + "</DATA></asx:abap>")
+    response = R(ok=True, status_code=200, text=xml, content=xml.encode(), raise_for_status=lambda: None)
+    for module in (s, c):
+        monkeypatch.setattr(module, "_req", lambda *a, **k: response)
+
+
+def test_list_package_objects_empty_description(package_xml):
+    assert s.list_package_objects("ZRAP") == [
+        {"type": "BDEF/BDO", "name": "ZC_ANIMAL", "description": ""},
+        {"type": "CLAS/OC", "name": "ZBP_I_ANIMAL", "description": "Implementação & teste"},
+        {"error": "Erro ao carregar: ZX"},
+        {"type": "TABL/DT", "name": "ZTANIMAL", "description": ""},
+    ]
+
+
+def test_scan_nodes_empty_description(package_xml):
+    assert c._nodes("DEVC/K", "ZRAP") == [
+        ("BDEF/BDO", "ZC_ANIMAL"), ("CLAS/OC", "ZBP_I_ANIMAL"), ("DEVC/K", "ZSUB"),
+        ("", "Erro ao carregar: ZX"), ("TABL/DT", "ZTANIMAL"),
+    ]
+
+
+def test_unknown_package(monkeypatch):
+    response = R(ok=True, status_code=200, text="", content=b"", raise_for_status=lambda: None)
+    for module in (s, c):
+        monkeypatch.setattr(module, "_req", lambda *a, **k: response)
+    assert s.list_package_objects("ZNOPE") == []
+    assert c.scan_package("ZNOPE").startswith(c.TEXTS["en"]["none"])
