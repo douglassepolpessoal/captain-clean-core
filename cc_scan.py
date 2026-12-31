@@ -7,12 +7,10 @@ from pathlib import Path
 from urllib.parse import quote
 
 import requests
-from sap_mcp import CHECKS, mcp, _req, check_clean_core
+from sap_mcp import CHECKS, PATHS, mcp, _req, _source_uris, check_clean_core
 
 RELEASE_URL = ("https://raw.githubusercontent.com/SAP/abap-atc-cr-cv-s4hc/"
                "main/src/objectReleaseInfoLatest.json")
-PATHS = {"PROG/P": "programs/programs", "PROG/I": "programs/includes",
-         "CLAS/OC": "oo/classes", "INTF/OI": "oo/interfaces", "DDLS/DF": "ddic/ddl/sources"}
 REPORT_DIR = Path(__file__).resolve().parent  # pasta do projeto, onde o .gitignore cobre o relatório
 HOURS = {"B": 1, "C": 3, "D": 8}  # estimativa inicial: calibre com sua experiência
 PENALTY = {"B": 5, "C": 15, "D": 30}
@@ -124,19 +122,15 @@ def _nodes(parent_type: str, name: str) -> list:
 
 def _uris(kind: str, name: str) -> list:
     """Return (object label, source URIs) pairs."""
-    q = quote(name.lower(), safe="")
     if kind == "FUGR/F":
+        q = quote(name.lower(), safe="")
         sub = {"FUGR/FF": "fmodules", "FUGR/I": "includes"}
         return [(f"{name}/{child}", [f"/sap/bc/adt/functions/groups/{q}/{sub[t]}/"
                                      f"{quote(child.lower(), safe='')}/source/main"])
                 for t, child in _nodes(kind, name) if t in sub]
     if kind not in PATHS:
         return []
-    base = f"/sap/bc/adt/{PATHS[kind]}/{q}"
-    uris = [f"{base}/source/main"]
-    if kind == "CLAS/OC":
-        uris += [f"{base}/includes/{i}" for i in ("definitions", "implementations", "macros")]
-    return [(name, uris)]
+    return [(name, _source_uris(kind, name))]
 
 
 def _strip(source: str, cds: bool = False) -> str:

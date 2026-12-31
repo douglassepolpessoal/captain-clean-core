@@ -9,6 +9,8 @@ import re
 import html
 import base64
 import xml.etree.ElementTree as ET
+from urllib.parse import quote
+
 import requests
 from mcp.server.fastmcp import FastMCP
 
@@ -28,6 +30,11 @@ session.auth = (SAP_USER, SAP_PASS)
 session.verify = VERIFY_SSL
 session.params = {"sap-client": SAP_CLIENT}
 _csrf = {"token": None}
+
+PATHS = {"PROG/P": "programs/programs", "PROG/I": "programs/includes",
+         "CLAS/OC": "oo/classes", "INTF/OI": "oo/interfaces", "DDLS/DF": "ddic/ddl/sources"}
+# Short names accepted by read_source, besides the ADT types in PATHS
+SOURCE_TYPES = {"PROG": "PROG/P", "CLAS": "CLAS/OC", "INTF": "INTF/OI", "DDLS": "DDLS/DF", "CDS": "DDLS/DF"}
 
 
 # ---------------- HTTP helpers ----------------
@@ -57,6 +64,16 @@ def _guard_write():
 
 def _prog_uri(name: str) -> str:
     return f"/sap/bc/adt/programs/programs/{name.lower()}"
+
+
+def _source_uris(kind: str, name: str) -> list:
+    """Source URIs of an object type in PATHS. The first is the main source; a class also has
+    local includes, which may not exist (404)."""
+    base = f"/sap/bc/adt/{PATHS[kind]}/{quote(name.lower(), safe='')}"
+    uris = [f"{base}/source/main"]
+    if kind == "CLAS/OC":
+        uris += [f"{base}/includes/{i}" for i in ("definitions", "implementations", "macros")]
+    return uris
 
 
 def _messages(xml: str) -> list:
@@ -180,12 +197,28 @@ def get_abap_rules() -> dict:
 
 
 @mcp.tool()
-def read_source(program: str) -> str:
-    """Read the source code of an ABAP report/program from the SAP system."""
-    r = _req("GET", f"{_prog_uri(program)}/source/main")
-    if not r.ok:
-        return f"Error {r.status_code}: {r.text[:500]}"
-    return r.text
+def read_source(program: str, object_type: str = "PROG") -> str:
+    """Read the source code of an ABAP object from the SAP system.
+    program: object name (program, CDS view, class or interface).
+    object_type: PROG (default), CDS, CLAS or INTF; the types returned by list_package_objects,
+    e.g. DDLS/DF, also work. For a CDS view, use the name of its DDL source.
+    Classes include their local definitions, implementations and macros, but not test classes."""
+    kind = object_type.strip().upper()
+    kind = SOURCE_TYPES.get(kind, kind)
+    if kind not in PATHS:
+        raise ValueError(f"Unsupported object type '{object_type}'. Use: {', '.join([*SOURCE_TYPES, *PATHS])}.")
+    parts = []
+    for i, uri in enumerate(_source_uris(kind, program.strip())):
+        r = _req("GET", uri)
+        if i and r.status_code == 404:  # include local inexistente
+            continue
+        if not r.ok:
+            return f"Error {r.status_code}: {r.text[:500]}"
+        if i == 0:
+            parts.append(r.text)
+        elif r.text.strip():
+            parts.append(f"* ----- {uri.rsplit('/', 1)[-1]} -----\n{r.text}")
+    return "\n\n".join(parts)
 
 
 @mcp.tool()

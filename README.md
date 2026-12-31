@@ -16,7 +16,7 @@
 | `suggest_successor` | Quick CDS successor for classic tables (BSEG, MARD, VBAK…) |
 | `find_released_api` | Released CDS / RAP BOs for a business need |
 | `list_package_objects` | Lists the objects of a package |
-| `read_source` | Reads the source of a program |
+| `read_source` | Reads the source of a program, CDS view, class or interface |
 | `validate_code` | SAP syntax check of a program without saving |
 | `create_program` / `write_source` / `activate_object` | Create, save and activate programs |
 
@@ -43,9 +43,17 @@ claude mcp add captain-clean-core -s user -e SAP_URL=https://host:44300 -e SAP_C
 - `Call get_abap_rules`
 - `Scan package ZMY_PACKAGE`
 - `Scan package ZMY_PACKAGE in Portuguese`
+- `Read the source of CDS view ZMY_CDS`
 - `What is the official successor of BSEG?`
 - `What is the official successor of BAPI_PO_CREATE1?`
 - `Fix the findings, validate, write back and activate` *(requires `SAP_READONLY=false`)*
+
+## 📖 Read source
+`read_source(program, object_type="PROG")`
+
+- **`program`:** the object name. For a CDS view, use the name of its DDL source.
+- **`object_type` (optional):** `PROG` (default), `CDS`, `CLAS` or `INTF`. The types returned by `list_package_objects`, e.g. `DDLS/DF`, also work.
+- **Classes:** local definitions, implementations and macros are included; test classes are not.
 
 ## 🔎 Official successor
 `official_successor(name, object_type="")`
@@ -71,7 +79,8 @@ claude mcp add captain-clean-core -s user -e SAP_URL=https://host:44300 -e SAP_C
 - Detection is based on text patterns, so false positives and misses are possible.
 - **A score of 100 does not mean "fully verified"**: it only means no scored check matched.
 - Effort hours are a rough heuristic. Calibrate them for your team.
-- `read_source`, `validate_code`, `create_program`, `write_source` and `activate_object` work only with executable programs (`PROG/P`), not classes, CDS views or function groups.
+- `validate_code`, `create_program`, `write_source` and `activate_object` work only with executable programs (`PROG/P`), not classes, CDS views or function groups.
+- `read_source` does not read function groups or DDIC objects (tables, structures, data elements).
 - Subpackages are not scanned. DDIC and service objects are listed as not analyzed.
 - Release data reflects **S/4HANA Cloud**. Validate suggestions for private cloud, on-premise or ECC.
 
