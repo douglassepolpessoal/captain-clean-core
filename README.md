@@ -6,6 +6,65 @@
 > to your SAP system: it detects your SAP_BASIS release, applies the right ABAP
 > syntax rules, and triages your custom code against Clean Core guidelines.
 
+## 🦸 Why Captain Clean Core?
+Moving to S/4HANA and don't know how far your custom code is from Clean Core?
+Ask in plain language and get an initial triage in your own SAP system.
+
+- 📊 **Scan a whole package:** prioritized report with scores and estimated effort
+- 🔎 **Find successors:** official release data from SAP's repository
+- 🧠 **Version-aware:** ABAP rules that match your SAP_BASIS
+- 🔒 **Safe by default:** read-only, SSL verification on
+
+## 📄 Sample report
+Excerpt of a real `scan_package` run on `/DMO/FLIGHT_MANAGED`, from SAP's ABAP Flight Reference Scenario.
+`(...)` marks omitted lines.
+
+```markdown
+# Clean Core Report - /DMO/FLIGHT_MANAGED
+
+- Objects analyzed: 22
+- Average score: 87/100
+- Estimated effort: 105 h (heuristic)
+- Unverified tables/CDS/classes: 12
+- SAP standard includes excluded (LSVIM*): 0
+- Not analyzed: 14
+- SAP error messages: 0
+
+## Prioritized backlog
+
+| Object | Score | Hours | Executions |
+|---|---|---|---|
+| /DMO/BP_TRAVEL_M | 0 | 33 | - |
+| /DMO/CL_DATA_GENERATOR_MANAGED | 0 | 48 | - |
+| /DMO/TRAVEL_UPDATE_TASK//DMO/FLIGHT_BOOKSUPPL_C | 70 | 8 | - |
+| /DMO/TRAVEL_UPDATE_TASK//DMO/FLIGHT_BOOKSUPPL_D | 70 | 8 | - |
+| /DMO/TRAVEL_UPDATE_TASK//DMO/FLIGHT_BOOKSUPPL_U | 70 | 8 | - |
+| /DMO/C_BOOKING_APPROVER_M | 100 | 0 | - |
+
+(...)
+
+## Findings
+
+### /DMO/BP_TRAVEL_M
+- **D** Direct write on standard table: Use released BAPI / RAP BO
+- **D** Direct write on standard table: Use released BAPI / RAP BO
+- **D** Direct write on standard table: Use released BAPI / RAP BO
+- **C** Possibly unreleased function module: Check release state in Cloudification Repository
+- **C** Possibly unreleased function module: Check release state in Cloudification Repository
+- **C** Possibly unreleased function module: Check release state in Cloudification Repository
+- **?** Not verified: /DMO/CUSTOMER: Not found in the Cloudification Repository; check the API State in ADT
+- **?** Not verified: /DMO/AGENCY: Not found in the Cloudification Repository; check the API State in ADT
+- **?** Not verified: /DMO/BOOKSUPPL_M: Not found in the Cloudification Repository; check the API State in ADT
+- **?** Not verified: /DMO/CL_FLIGHT_AMDP: Not found in the Cloudification Repository; check the API State in ADT
+
+(...)
+
+### /DMO/TRAVEL_UPDATE_TASK//DMO/FLIGHT_BOOKSUPPL_C
+- **D** Direct write on standard table: Use released BAPI / RAP BO
+
+(...)
+```
+
 ## ✨ Features
 | Tool | What it does |
 |---|---|
