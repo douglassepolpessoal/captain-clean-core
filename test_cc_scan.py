@@ -118,7 +118,7 @@ def test_only_excluded_includes(monkeypatch):
 
 def test_translations_complete():
     assert c.TEXTS["en"].keys() == c.TEXTS["pt"].keys()
-    for _, _, issue, fix in s.CHECKS:
+    for issue, fix in [check[2:] for check in s.CHECKS] + [s.DIRECT_WRITE[1:]]:
         assert issue in c.CHECKS_PT and fix in c.CHECKS_PT
 
 

@@ -6,7 +6,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 import requests
-from sap_mcp import CHECKS, PATHS, mcp, _req, _source_uris, _tree_nodes, check_clean_core
+from sap_mcp import CHECKS, PATHS, mcp, _code, _req, _source_uris, _tree_nodes, check_clean_core
 
 RELEASE_URL = ("https://raw.githubusercontent.com/SAP/abap-atc-cr-cv-s4hc/"
                "main/src/objectReleaseInfoLatest.json")
@@ -135,9 +135,7 @@ def _strip(source: str, cds: bool = False) -> str:
     if cds:
         source = re.sub(r"'(?:\\.|[^'\\])*'|/\*.*?\*/|//[^\n]*|--[^\n]*", " ", source, flags=re.S)
         return source.upper()
-    lines = (l for l in source.splitlines() if not l.startswith("*"))
-    return "\n".join(re.sub(r"""'(?:[^']|'')*'|`(?:[^`]|``)*`|\|(?:\\.|[^|\\])*\||".*""", " ", l)
-                     for l in lines).upper()
+    return _code(source)
 
 
 def _tables(code: str) -> list:

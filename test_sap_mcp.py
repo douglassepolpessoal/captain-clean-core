@@ -29,6 +29,85 @@ def test_writes():
     assert s.check_clean_core("INSERT ls INTO TABLE lt_x.")["findings"] == []
 
 
+def writes(source):
+    return [f["line"] for f in s.check_clean_core(source)["findings"]
+            if (f["level"], f["issue"]) == ("D", "Direct write on standard table")]
+
+
+@pytest.mark.parametrize("source", [
+    # EML do RAP
+    "MODIFY ENTITIES OF /dmo/i_travel_m IN LOCAL MODE\n ENTITY travel\n UPDATE FIELDS ( status )\n WITH lt.",
+    "MODIFY ENTITIES OF i_x\n ENTITY travel\n UPDATE FROM travel\n ENTITY booking\n DELETE FROM keys.",
+    "MODIFY ENTITY i_x UPDATE SET FIELDS WITH lt.",
+    "DATA t TYPE TABLE FOR UPDATE /dmo/i_travel_m.",
+    # comentários e strings
+    "* UPDATE mara SET x = 1.",
+    "  \" UPDATE mara SET x = 1.",
+    "IF <b> IS NOT ASSIGNED.\" Special case: record already in temporary update buffer",
+    "x = 1. \" don't UPDATE mara SET x = 1.",
+    "lv = 'a. UPDATE mara SET x = 1.'.",
+    "lv = `a. DELETE FROM mara.`.",
+    "lv = |a. INSERT INTO mara VALUES x.|.",
+    # constantes, enums, componentes e métodos
+    "IF mode = /dmo/cl_flight_legacy=>change_mode-update AND x = abap_true.",
+    "TYPES: BEGIN OF ENUM e STRUCTURE s,\n update VALUE 'U',\n delete VALUE 'D',\n END OF ENUM e STRUCTURE s.",
+    "update = abap_true.",
+    "update( ). lo->delete( ).",
+    "CALL FUNCTION 'Z_X' IN UPDATE TASK.",
+    # tabelas internas
+    "INSERT ls INTO TABLE items.",
+    "INSERT LINES OF a FROM 1 TO 2 INTO TABLE b.",
+    "INSERT VALUE #( a = 1 ) INTO TABLE items.",
+    "MODIFY TABLE items FROM ls.",
+    "MODIFY lt_x FROM ls.",
+    "MODIFY items FROM ls INDEX 1.",
+    "MODIFY items FROM ls TRANSPORTING a WHERE b = 1.",
+    "DATA items TYPE TABLE OF mara.\nMODIFY items FROM ls.",
+    "SELECT * FROM ztab INTO TABLE @DATA(items).\nDELETE items FROM 3.",
+    "DELETE items FROM 1 TO 3.",
+    "DELETE items WHERE a = 1.",
+    "DELETE TABLE items FROM ls.",
+    "DELETE ADJACENT DUPLICATES FROM items.",
+    "MODIFY me->items FROM ls. MODIFY <items> FROM ls.",
+    # outros comandos e tabelas próprias
+    "MODIFY SCREEN FROM ls. DELETE FROM MEMORY ID 'X'. DELETE FROM DATABASE indx(xx) ID 'X'.",
+    "INSERT REPORT prog FROM lt.",
+    "UPDATE ztab SET x = 1. INSERT ytab FROM ls. DELETE FROM ztab. MODIFY ztab FROM TABLE @lt.",
+])
+def test_not_direct_write(source):
+    assert writes(source) == []
+
+
+@pytest.mark.parametrize("table", ["mara", "/dmo/travel"])
+@pytest.mark.parametrize("source", [
+    "INSERT INTO {} VALUES ls.",
+    "INSERT {} FROM ls.",
+    "INSERT {} FROM TABLE @lt ACCEPTING DUPLICATE KEYS.",
+    "UPDATE {} SET x = 1 WHERE y = 2.",
+    "UPDATE {} FROM TABLE @lt.",
+    "UPDATE {} CLIENT SPECIFIED SET x = 1.",
+    "UPDATE {}.",
+    "MODIFY {} FROM ls.",
+    "MODIFY {} FROM TABLE @lt.",
+    "MODIFY {} FROM @( VALUE #( a = 1 ) ).",
+    "DELETE FROM {}.",
+    "DELETE FROM {} WHERE x = 1.",
+    "DELETE {} FROM ls.",
+    "DELETE {} FROM TABLE @lt.",
+    "IF a = 1. UPDATE {} SET x = 'a.b'. ENDIF.",
+])
+def test_direct_write(source, table):
+    assert writes(source.format(table)) == [1]
+
+
+def test_direct_write_lines():
+    assert writes("* x\nUPDATE\n  mara\n  SET a = 1.\n\nDELETE FROM mara.") == [3, 6]
+    assert writes("DELETE FROM: mara,\n  ztab,\n  /dmo/travel.") == [1, 3]
+    assert writes("INSERT:\n  mara FROM ls,\n  marc FROM ls.") == [2, 3]
+    assert writes("\nUPDATE mara SET: a = 1,\n  b = 2.") == [2]
+    assert writes("x = a\n  * b.\nUPDATE mara SET a = 1.") == [3]
+
+
 def test_check_http_error(monkeypatch):
     monkeypatch.setattr(s, "_req", lambda *a, **k: R(ok=False, status_code=500, text="x"))
     assert "NOT executed" in s.validate_code("ztest", "REPORT ztest.")

@@ -186,13 +186,66 @@ CHECKS = [
     (r"\bCALL\s+'[A-Z_]+'", "D", "Kernel call", "Use released class/API"),
     (r"\bSYSTEM-CALL\b", "D", "SYSTEM-CALL", "Remove"),
     (r"\bENHANCEMENT\b", "C", "Enhancement implementation", "Use released BAdI / key user extensibility"),
-    (r"\b(?:DELETE\s+FROM|INSERT\s+INTO|UPDATE|(?:INSERT|MODIFY|DELETE)(?=\s+\S+\s+FROM\b))"
-     r"\s+(?!(?:LT_|GT_|MT_|IT_|T_|Z|Y)|(?:DATABASE|TABLE|MEMORY|SHARED|TASK)\b)[A-Z]\w*",
-     "D", "Direct write on standard table", "Use released BAPI / RAP BO"),
     (r"\bCALL\s+FUNCTION\s+'(?!BAPI_|Z|Y)[A-Z0-9_/]+'", "C", "Possibly unreleased function module",
      "Check release state in Cloudification Repository"),
     (r"\bCALL\s+FUNCTION\s+'BAPI_[A-Z0-9_]+'", "B", "Classic BAPI", "OK on-premise; prefer RAP BO / released API"),
 ]
+
+# Direct writes are checked per statement, not per line: see _direct_writes
+DIRECT_WRITE = ("D", "Direct write on standard table", "Use released BAPI / RAP BO")
+_TABLE = r"(?P<table>(?:/\w+/)?[A-Z]\w*)(?=\s|$)"
+_OPTIONS = r"(?:\s+(?:CLIENT\s+SPECIFIED|CONNECTION\s+\S+|USING\s+(?!KEY\b).+?))*"
+WRITES = [re.compile(p, re.S) for p in (
+    rf"\s*UPDATE\s+{_TABLE}{_OPTIONS}(?:\s+(?:SET|FROM)\b|\s*$)",
+    rf"\s*(?:INSERT\s+INTO|DELETE\s+FROM)\s+{_TABLE}",
+    rf"\s*INSERT\s+{_TABLE}{_OPTIONS}\s+FROM\b",
+    rf"\s*(?P<ambiguous>MODIFY|DELETE)\s+{_TABLE}{_OPTIONS}\s+FROM\s+(?P<source>.*)",
+)]
+# Internal tables (by naming convention), customer tables and ABAP keywords
+NOT_SAP_TABLE = re.compile(r"(?:LT_|GT_|MT_|IT_|T_|Z|Y)|(?:DATABASE|TABLE|MEMORY|SHARED|SCREEN)$")
+
+
+def _code(source: str) -> str:
+    """Uppercase ABAP source without comments and literals. Line numbers are kept."""
+    return "\n".join("" if l.startswith("*") else
+                     re.sub(r"""'(?:[^']|'')*'|`(?:[^`]|``)*`|\|(?:\\.|[^|\\])*\||".*""", " ", l)
+                     for l in source.splitlines()).upper()
+
+
+def _is_internal_table(match: re.Match, code: str) -> bool:
+    """MODIFY/DELETE x FROM y is valid for database and internal tables: decide by the operands."""
+    source = match["source"]
+    if re.match(r"@|TABLE\s", source):  # só existe em ABAP SQL
+        return False
+    if re.search(r"\s(?:INDEX|TRANSPORTING|TO|WHERE|STEP|USING\s+KEY)\s", source):
+        return True
+    name = re.escape(match["table"])
+    return bool(re.search(rf"(?<![\w/~>-]){name}\s+(?:TYPE|LIKE|STRUCTURE|OCCURS)\b"
+                          rf"|\b(?:DATA|VALUE)\(\s*{name}\s*\)", code))
+
+
+def _direct_writes(source: str) -> list:
+    """Line numbers of the statements that write directly on SAP database tables."""
+    code = _code(source)
+    lines = []
+    for stmt in re.finditer(r"[^.]+", code):
+        text, start = stmt.group(), stmt.start()
+        head, colon, tail = text.partition(":")
+        # "DELETE FROM: a, b." são duas instruções com o mesmo início
+        parts = [(head + " " + p.group(), start + p.start())
+                 for p in re.finditer(r"[^,]+", tail)] if colon else [(text, start)]
+        seen = set()
+        for part, offset in parts:
+            m = next(filter(None, (w.match(part) for w in WRITES)), None)
+            if not m or m["table"] in seen or NOT_SAP_TABLE.match(m["table"]):
+                continue
+            if m.groupdict().get("ambiguous") and _is_internal_table(m, code):
+                continue
+            seen.add(m["table"])
+            # nome antes dos dois-pontos ("UPDATE mara SET: ..."): posição relativa à instrução
+            position = start + m.start("table") if m.start("table") < len(head) else offset + m.start("table")
+            lines.append(code.count("\n", 0, position) + 1)
+    return lines
 
 
 # ---------------- Tools ----------------
@@ -273,12 +326,15 @@ def check_clean_core(source: str) -> dict:
     and returns a score from 0 to 100."""
     findings = []
     lines = source.upper().splitlines()
+    writes = _direct_writes(source)
     for i, line in enumerate(lines, 1):
         if line.strip().startswith("*") or line.strip().startswith('"'):
             continue
         for pattern, level, issue, fix in CHECKS:
             if re.search(pattern, line):
                 findings.append({"line": i, "level": level, "issue": issue, "fix": fix})
+        level, issue, fix = DIRECT_WRITE
+        findings += [{"line": i, "level": level, "issue": issue, "fix": fix}] * writes.count(i)
         for tab, succ in SUCCESSORS.items():
             if re.search(rf"\b(FROM|JOIN)\s+{tab}\b", line):
                 findings.append({"line": i, "level": "C", "issue": f"Direct access to table {tab}",
