@@ -77,6 +77,9 @@ claude mcp add captain-clean-core -s user -e SAP_URL=https://host:44300 -e SAP_C
 ## ⚠️ Limitations
 - This is an **initial triage**, not a replacement for SAP ATC.
 - Detection is based on text patterns, so false positives and misses are possible.
+- **Direct writes on internal tables:** `MODIFY x FROM y` and `DELETE x FROM y` look the same for database and internal tables. The scan decides by name, declaration and clauses, so an internal table that is declared in another object and does not follow the naming convention (`LT_`, `GT_`, `MT_`, `IT_`, `T_`) may be reported.
+- **Direct writes on your own namespace:** only `Z*` and `Y*` tables are treated as custom. Tables in a registered namespace (e.g. `/ABC/TABLE`) are reported as standard tables.
+- **Dynamic table names**, e.g. `UPDATE (lv_tab)`, are not detected.
 - **A score of 100 does not mean "fully verified"**: it only means no scored check matched.
 - Effort hours are a rough heuristic. Calibrate them for your team.
 - `validate_code`, `create_program`, `write_source` and `activate_object` work only with executable programs (`PROG/P`), not classes, CDS views or function groups.
