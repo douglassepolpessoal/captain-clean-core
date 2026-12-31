@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 import requests
-from sap_mcp import mcp, _req, check_clean_core
+from sap_mcp import CHECKS, mcp, _req, check_clean_core
 
 RELEASE_URL = ("https://raw.githubusercontent.com/SAP/abap-atc-cr-cv-s4hc/"
                "main/src/objectReleaseInfoLatest.json")
@@ -18,15 +18,21 @@ HOURS = {"B": 1, "C": 3, "D": 8}  # estimativa inicial: calibre com sua experiê
 PENALTY = {"B": 5, "C": 15, "D": 30}
 UNVERIFIED = "?"  # nível informativo: não altera score nem horas
 SAP_INCLUDE = re.compile(r"LSVIM", re.I)  # includes padrão da SM30 (manutenção de tabela)
+DATA_TYPES = ("TABL", "CDS_STOB")  # o que pode aparecer em FROM/JOIN
+LOOKUP_ORDER = DATA_TYPES + ("FUNC", "CLAS", "BDEF")  # desempate de nomes repetidos entre tipos
+FUNCTION_CHECKS = {issue: pattern for pattern, _, issue, _ in CHECKS if "FUNCTION" in pattern}
+SAP_CLASS = re.compile(r"(?<![\w/<>~@-])(?:/\w+/)?C[LX]_\w+")  # exclui componentes: ls-cl_x, lo->cl_x
+LOCAL_CLASS = re.compile(r"\bCLASS\s+(\S+)\s+DEFINITION\b(?!\s+LOAD\b)")  # LOAD carrega classe global
 
 TEXTS = {
     "en": {
         "title": "Clean Core Report", "analyzed": "Objects analyzed", "score": "Average score",
         "effort": "Estimated effort", "heuristic": "heuristic",
-        "unverified": "Unverified tables/CDS", "excluded": "SAP standard includes excluded (LSVIM*)",
+        "unverified": "Unverified tables/CDS/classes", "excluded": "SAP standard includes excluded (LSVIM*)",
         "skipped": "Not analyzed", "errors": "SAP error messages", "backlog": "Prioritized backlog",
         "columns": "| Object | Score | Hours | Executions |", "findings": "Findings",
-        "access": "Access to table/CDS {}", "no_successor": "No successor listed",
+        "access": "Access to table/CDS {}", "class": "Use of class {}",
+        "function": "Unreleased function module {}", "no_successor": "No successor listed",
         "not_verified": "Not verified: {}",
         "not_found": "Not found in the Cloudification Repository; check the API State in ADT",
         "read_error": "error", "none": "No objects analyzed.", "saved": "Report saved to {}",
@@ -34,12 +40,13 @@ TEXTS = {
     "pt": {
         "title": "Relatório Clean Core", "analyzed": "Objetos analisados", "score": "Score médio",
         "effort": "Esforço estimado", "heuristic": "heurística",
-        "unverified": "Tabelas/CDS não verificadas",
+        "unverified": "Tabelas/CDS/classes não verificadas",
         "excluded": "Includes padrão SAP excluídos (LSVIM*)",
         "skipped": "Não analisados", "errors": "Mensagens de erro do SAP",
         "backlog": "Backlog priorizado",
         "columns": "| Objeto | Score | Horas | Execuções |", "findings": "Achados",
-        "access": "Acesso à tabela/CDS {}", "no_successor": "Sem sucessor informado",
+        "access": "Acesso à tabela/CDS {}", "class": "Uso da classe {}",
+        "function": "Módulo de função não liberado {}", "no_successor": "Sem sucessor informado",
         "not_verified": "Não verificada: {}",
         "not_found": "Não encontrada no Cloudification Repository; confira o API State no ADT",
         "read_error": "erro", "none": "Nenhum objeto analisado.", "saved": "Relatório salvo em {}",
@@ -69,18 +76,41 @@ CHECKS_PT = {
 
 @lru_cache(maxsize=1)
 def _release_info() -> dict:
+    """Whole repository, indexed by (objectType, objectKey): names repeat across types."""
     r = requests.get(RELEASE_URL, timeout=120)
     r.raise_for_status()
-    # CDS entram pelo objectKey: é o nome usado no SELECT
-    return {o["objectKey"] if o["objectType"] == "CDS_STOB" else o["tadirObjName"]: o
-            for o in r.json()["objectReleaseInfo"]
-            if o["tadirObject"] == "TABL" or o["objectType"] == "CDS_STOB"}
+    # objectKey é o nome usado no código; em funções, tadirObjName é o grupo de funções
+    return {(o["objectType"], o["objectKey"]): o for o in r.json()["objectReleaseInfo"]}
+
+
+def _lookup(name: str, *types: str) -> dict | None:
+    info = _release_info()
+    return next((info[t, name] for t in types if (t, name) in info), None)
+
+
+def _successors(obj: dict) -> str:
+    """Successor names; BDEFs are marked because a CDS view usually has the same name."""
+    names = [s["objectKey"] + (" (BDEF)" if s["objectType"] == "BDEF" else "")
+             for s in obj.get("successors", [])]
+    return ", ".join(names) or obj.get("successorConceptName", "")
 
 
 @mcp.tool()
-def official_successor(table: str) -> dict:
-    """Release state and successors of a table in SAP's Cloudification Repository (S/4HANA Cloud)."""
-    return _release_info().get(table.upper(), {"info": "Not found in the official repository."})
+def official_successor(name: str, object_type: str = "") -> dict:
+    """Release state and successors of an SAP object (table, CDS view, function module/BAPI,
+    class, behavior definition...) in SAP's Cloudification Repository (S/4HANA Cloud).
+    object_type: optional, e.g. TABL, CDS_STOB, FUNC, CLAS, INTF or BDEF. Without it, a name that
+    exists in several types returns one of them and lists the rest in other_types."""
+    name, object_type = name.strip().upper(), object_type.strip().upper()
+    types = [t for t, key in _release_info() if key == name]
+    types.sort(key=lambda t: LOOKUP_ORDER.index(t) if t in LOOKUP_ORDER else len(LOOKUP_ORDER))
+    chosen = object_type or next(iter(types), "")
+    if chosen not in types:
+        result = {"info": "Not found in the official repository."}
+    else:
+        result = dict(_release_info()[chosen, name])
+    others = [t for t in types if t != chosen]
+    return {**result, "other_types": others} if others else result
 
 
 def _nodes(parent_type: str, name: str) -> list:
@@ -123,24 +153,50 @@ def _tables(code: str) -> list:
     return re.findall(r"\b(?:FROM|JOIN)\s+([A-Z/][A-Z0-9_/]*)", code)
 
 
+def _classes(code: str) -> list:
+    """SAP classes (CL_*, CX_*) used in the code, except the ones it defines itself."""
+    local = set(LOCAL_CLASS.findall(code))
+    return [n for n in dict.fromkeys(SAP_CLASS.findall(code)) if n not in local]
+
+
+def _check_functions(source: str, findings: list, t: dict) -> list:
+    """Apply the official state to function calls. The level still comes from CHECKS."""
+    lines = source.upper().splitlines()
+    out = []
+    for f in findings:
+        if f["issue"] not in FUNCTION_CHECKS:
+            out.append(f)
+            continue
+        for m in re.finditer(FUNCTION_CHECKS[f["issue"]], lines[f["line"] - 1]):
+            name = m.group().split("'")[1]
+            obj = _lookup(name, "FUNC")
+            if obj is None:
+                out.append(f)
+            elif obj["state"] != "released":
+                out.append({**f, "issue": t["function"].format(name),
+                            "fix": _successors(obj) or t["no_successor"]})
+    return out
+
+
 def _analyze(source: str, language: str = "en", cds: bool = False) -> list:
     t = TEXTS[language]
     tr = CHECKS_PT if language == "pt" else {}
     findings = [{**f, "issue": tr.get(f["issue"], f["issue"]), "fix": tr.get(f["fix"], f["fix"])}
-                for f in check_clean_core(source)["findings"]
+                for f in _check_functions(source, check_clean_core(source)["findings"], t)
                 if not f["issue"].startswith("Direct access")]
     code = _strip(source, cds)
-    info = _release_info()
-    for table in _tables(code):
-        if table in info and info[table]["state"] != "released":
-            succ = ", ".join(s["tadirObjName"] for s in info[table].get("successors", []))
-            findings.append({"level": "C", "issue": t["access"].format(table),
-                             "fix": succ or t["no_successor"]})
+    classes = [] if cds else _classes(code)
+    used = [("access", n, _lookup(n, *DATA_TYPES)) for n in _tables(code)]
+    used += [("class", n, _lookup(n, "CLAS")) for n in classes]
+    findings += [{"level": "C", "issue": t[text].format(n), "fix": _successors(obj) or t["no_successor"]}
+                 for text, n, obj in used if obj and obj["state"] != "released"]
     # Só em SELECT: em "MODIFY x FROM ls" o nome após FROM é uma variável
     selects = [code] if cds else [c for c in code.split(".") if re.search(r"\bSELECT\b", c)]
     names = dict.fromkeys(n for c in selects for n in _tables(c))
+    unknown = [n for n in names if not _lookup(n, *DATA_TYPES) and not n.startswith("HIERARCHY")]
+    unknown += [n for n in classes if not _lookup(n, "CLAS")]
     findings += [{"level": UNVERIFIED, "issue": t["not_verified"].format(n), "fix": t["not_found"]}
-                 for n in names if n not in info and not n.startswith("HIERARCHY")]
+                 for n in unknown]
     return findings
 
 

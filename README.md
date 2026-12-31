@@ -12,7 +12,7 @@
 | `get_abap_rules` | Detects SAP_BASIS and returns allowed ABAP syntax + Clean Core rules |
 | `check_clean_core` | Static analysis of a code snippet with levels A/B/C/D and a 0–100 score |
 | `scan_package` | Scans a whole package and writes a prioritized report (English or Portuguese) |
-| `official_successor` | Release state and successors from SAP's Cloudification Repository (tables and CDS) |
+| `official_successor` | Release state and successors from SAP's Cloudification Repository (tables, CDS, functions/BAPIs, classes, BDEFs and all other types) |
 | `suggest_successor` | Quick CDS successor for classic tables (BSEG, MARD, VBAK…) |
 | `find_released_api` | Released CDS / RAP BOs for a business need |
 | `list_package_objects` | Lists the objects of a package |
@@ -44,6 +44,7 @@ claude mcp add captain-clean-core -s user -e SAP_URL=https://host:44300 -e SAP_C
 - `Scan package ZMY_PACKAGE`
 - `Scan package ZMY_PACKAGE in Portuguese`
 - `What is the official successor of BSEG?`
+- `What is the official successor of BAPI_PO_CREATE1?`
 - `Fix the findings, validate, write back and activate` *(requires `SAP_READONLY=false`)*
 
 ## 📊 Package scan
@@ -53,7 +54,8 @@ claude mcp add captain-clean-core -s user -e SAP_URL=https://host:44300 -e SAP_C
 - **Report:** saved as `cleancore_<package>.md` in the project folder (next to `cc_scan.py`), whatever folder the MCP server was started from. It is git-ignored, as it contains your object names.
 - **Score:** starts at 100 per object; each finding subtracts B = 5, C = 15, D = 30.
 - **Effort:** B = 1 h, C = 3 h, D = 8 h per finding.
-- **`?` level:** table/CDS not found in the repository. It does not change score or hours, so check it manually.
+- **Official data:** tables, CDS, function modules and classes (`CL_*`, `CX_*`) are looked up in SAP's repository. Released function modules are not reported.
+- **`?` level:** table, CDS or class not found in the repository. It does not change score or hours, so check it manually.
 - **Usage priority (optional):** a `;`-separated CSV (`object;executions`), e.g. from SCMON.
 - **Excluded:** SAP standard table maintenance includes (`LSVIM*`).
 
