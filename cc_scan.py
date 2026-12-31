@@ -1,13 +1,12 @@
 """Captain Clean Core - package scan, official successors, prioritization and report."""
 import csv
 import re
-import xml.etree.ElementTree as ET
 from functools import lru_cache
 from pathlib import Path
 from urllib.parse import quote
 
 import requests
-from sap_mcp import CHECKS, PATHS, mcp, _req, _source_uris, check_clean_core
+from sap_mcp import CHECKS, PATHS, mcp, _req, _source_uris, _tree_nodes, check_clean_core
 
 RELEASE_URL = ("https://raw.githubusercontent.com/SAP/abap-atc-cr-cv-s4hc/"
                "main/src/objectReleaseInfoLatest.json")
@@ -115,9 +114,7 @@ def _nodes(parent_type: str, name: str) -> list:
     r = _req("POST", "/sap/bc/adt/repository/nodestructure",
              params={"parent_type": parent_type, "parent_name": name.upper()})
     r.raise_for_status()
-    return [(n.findtext("OBJECT_TYPE"), n.findtext("OBJECT_NAME"))
-            for n in ET.fromstring(r.content).iter("SEU_ADT_REPOSITORY_OBJ_NODE")
-            if n.findtext("OBJECT_NAME")]
+    return [(kind, child) for kind, child, _ in _tree_nodes(r.content)]
 
 
 def _uris(kind: str, name: str) -> list:
